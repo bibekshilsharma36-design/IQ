@@ -1,0 +1,6 @@
+{
+  "name": "प्रज्ञा मापन — IQ तथा मानसिक उमेर परीक्षण",
+  "description": "५० वटा बहु-वैकल्पिक प्रश्न र प्रति-प्रश्न टाइमर सहित मानसिक उमेर (Mental Age) तथा IQ गणना गर्ने परीक्षण वेबसाइट।",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
