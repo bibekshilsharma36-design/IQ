@@ -273,6 +273,7 @@ export function evaluateAssessment(
     domainBreakdowns,
     classification: classifyIq(iqScore),
     attempts,
+    questionsUsed: questions,
   };
 }
 

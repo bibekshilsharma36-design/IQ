@@ -1,36 +1,80 @@
-import { useState } from 'react';
-import { IQ_QUESTIONS } from './data/questions';
-import { AssessmentResult, QuestionAttempt } from './types/quiz';
+import { useMemo, useState } from 'react';
+import { AssessmentResult, Question, QuestionAttempt } from './types/quiz';
 import {
   clearHistoryStorage,
   evaluateAssessment,
   loadHistory,
   saveResultToHistory,
 } from './utils/scoring';
+import {
+  QuestionBankOverrideMap,
+  QuestionSetId,
+  buildQuizSessionDeck,
+  clearCustomQuestionOverrides,
+  getAllMasterQuestions,
+  loadCustomQuestionOverrides,
+  saveCustomQuestionOverrides,
+} from './utils/questionBank';
 import { HomeView } from './components/HomeView';
 import { QuizEngine } from './components/QuizEngine';
 import { ResultsView } from './components/ResultsView';
 import { HistoryView } from './components/HistoryView';
+import { QuestionBankView } from './components/QuestionBankView';
 
-type AppView = 'home' | 'quiz' | 'results' | 'history';
+type AppView = 'home' | 'quiz' | 'results' | 'history' | 'questions';
+
+const SELECTED_SET_STORAGE_KEY = 'pragya_mapan_selected_set_v1';
+
+function loadInitialSetId(): QuestionSetId {
+  try {
+    const saved = localStorage.getItem(SELECTED_SET_STORAGE_KEY);
+    if (saved === 'set1' || saved === 'set2' || saved === 'mixed') return saved;
+  } catch {
+    // Ignore storage errors
+  }
+  return 'set2';
+}
 
 export default function App() {
   const [view, setView] = useState<AppView>('home');
   const [chronologicalAge, setChronologicalAge] = useState<number>(20);
   const [participantName, setParticipantName] = useState<string>('');
+  const [selectedSetId, setSelectedSetId] = useState<QuestionSetId>(() => loadInitialSetId());
+  const [questionOverrides, setQuestionOverrides] = useState<QuestionBankOverrideMap>(() =>
+    loadCustomQuestionOverrides()
+  );
+  const [sessionDeck, setSessionDeck] = useState<{
+    activeQuestions: Question[];
+    reservePool: Question[];
+  }>(() => buildQuizSessionDeck(loadInitialSetId(), loadCustomQuestionOverrides()));
   const [activeResult, setActiveResult] = useState<AssessmentResult | null>(null);
   const [history, setHistory] = useState<AssessmentResult[]>(() => loadHistory());
+
+  const handleSelectSetId = (nextSetId: QuestionSetId) => {
+    setSelectedSetId(nextSetId);
+    try {
+      localStorage.setItem(SELECTED_SET_STORAGE_KEY, nextSetId);
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  const allMasterQuestions = useMemo(
+    () => getAllMasterQuestions(questionOverrides),
+    [questionOverrides]
+  );
 
   const handleStartQuiz = (age: number, name: string) => {
     setChronologicalAge(age);
     setParticipantName(name);
+    setSessionDeck(buildQuizSessionDeck(selectedSetId, questionOverrides));
     setView('quiz');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleQuizComplete = (attempts: QuestionAttempt[]) => {
+  const handleQuizComplete = (attempts: QuestionAttempt[], finalQuestions: Question[]) => {
     const computed = evaluateAssessment(
-      IQ_QUESTIONS,
+      finalQuestions,
       attempts,
       chronologicalAge,
       participantName
@@ -40,6 +84,36 @@ export default function App() {
     setActiveResult(computed);
     setView('results');
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleSaveQuestionEdit = (
+    questionId: number,
+    patch: {
+      prompt: string;
+      options: [string, string, string, string];
+      correctIndex: number;
+      timeLimitSec: number;
+      explanation: string;
+    }
+  ) => {
+    const next = {
+      ...questionOverrides,
+      [questionId]: patch,
+    };
+    setQuestionOverrides(next);
+    saveCustomQuestionOverrides(next);
+  };
+
+  const handleResetSingleQuestion = (questionId: number) => {
+    const next = { ...questionOverrides };
+    delete next[questionId];
+    setQuestionOverrides(next);
+    saveCustomQuestionOverrides(next);
+  };
+
+  const handleResetAllQuestions = () => {
+    clearCustomQuestionOverrides();
+    setQuestionOverrides({});
   };
 
   const navigateToSection = (sectionId: string) => {
@@ -98,10 +172,15 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => navigateToSection('methodology')}
-              className="hover:text-slate-900 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              onClick={() => {
+                setView('questions');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className={`hover:text-slate-900 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                view === 'questions' ? 'text-slate-900' : ''
+              }`}
             >
-              परीक्षण विधि
+              प्रश्न परिवर्तन
             </button>
             <button
               type="button"
@@ -144,17 +223,37 @@ export default function App() {
             defaultAge={chronologicalAge}
             defaultName={participantName}
             historyCount={history.length}
+            selectedSetId={selectedSetId}
+            onSelectSetId={handleSelectSetId}
             onStartQuiz={handleStartQuiz}
             onOpenHistory={() => {
               setView('history');
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
+            onOpenQuestionBank={() => {
+              setView('questions');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+          />
+        )}
+
+        {view === 'questions' && (
+          <QuestionBankView
+            allQuestions={allMasterQuestions}
+            overrides={questionOverrides}
+            selectedSetId={selectedSetId}
+            onSelectSetId={handleSelectSetId}
+            onSaveQuestionEdit={handleSaveQuestionEdit}
+            onResetSingleQuestion={handleResetSingleQuestion}
+            onResetAllQuestions={handleResetAllQuestions}
+            onStartQuiz={() => handleStartQuiz(chronologicalAge, participantName)}
           />
         )}
 
         {view === 'quiz' && (
           <QuizEngine
-            questions={IQ_QUESTIONS}
+            questions={sessionDeck.activeQuestions}
+            reserveQuestions={sessionDeck.reservePool}
             chronologicalAge={chronologicalAge}
             participantName={participantName}
             onComplete={handleQuizComplete}
@@ -168,7 +267,7 @@ export default function App() {
         {view === 'results' && activeResult && (
           <ResultsView
             result={activeResult}
-            questions={IQ_QUESTIONS}
+            questions={allMasterQuestions}
             onRetake={() => handleStartQuiz(chronologicalAge, participantName)}
             onGoHome={() => {
               setView('home');

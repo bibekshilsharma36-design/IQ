@@ -40,9 +40,10 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
 
   const questionMap = useMemo(() => {
     const map = new Map<number, Question>();
-    for (const q of questions) map.set(q.id, q);
+    const source = result.questionsUsed && result.questionsUsed.length > 0 ? result.questionsUsed : questions;
+    for (const q of source) map.set(q.id, q);
     return map;
-  }, [questions]);
+  }, [questions, result.questionsUsed]);
 
   const filteredAttempts = useMemo(() => {
     return result.attempts.filter((a) => {

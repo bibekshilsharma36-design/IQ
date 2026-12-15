@@ -79,4 +79,5 @@ export interface AssessmentResult {
   domainBreakdowns: DomainBreakdown[];
   classification: IqClassification;
   attempts: QuestionAttempt[];
+  questionsUsed?: Question[];
 }

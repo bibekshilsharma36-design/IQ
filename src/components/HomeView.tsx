@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowRight, Clock, History } from 'lucide-react';
+import { ArrowRight, Clock, Edit3, History } from 'lucide-react';
 import {
   DOMAIN_LABELS,
   IQ_CLASSIFICATION_SCALE,
@@ -9,6 +9,7 @@ import {
   formatNepaliDecimal,
   toNepaliNumber,
 } from '../utils/scoring';
+import { QuestionSetId } from '../utils/questionBank';
 import { CognitiveDomain, DifficultyTier } from '../types/quiz';
 import { IqBellCurve } from './IqBellCurve';
 
@@ -16,8 +17,11 @@ interface HomeViewProps {
   defaultAge: number;
   defaultName: string;
   historyCount: number;
+  selectedSetId: QuestionSetId;
+  onSelectSetId: (setId: QuestionSetId) => void;
   onStartQuiz: (age: number, name: string) => void;
   onOpenHistory: () => void;
+  onOpenQuestionBank: () => void;
 }
 
 const AGE_PRESETS = [12, 16, 20, 25, 30];
@@ -26,8 +30,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
   defaultAge,
   defaultName,
   historyCount,
+  selectedSetId,
+  onSelectSetId,
   onStartQuiz,
   onOpenHistory,
+  onOpenQuestionBank,
 }) => {
   const [ageInput, setAgeInput] = useState<string>(String(defaultAge));
   const [nameInput, setNameInput] = useState<string>(defaultName);
@@ -151,6 +158,43 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   </button>
                 );
               })}
+            </div>
+
+            {/* Question Set Selector */}
+            <div className="pt-1 border-t border-slate-100">
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <span className="text-xs font-medium text-slate-700">प्रश्न सेट छनोट (५० प्रश्न):</span>
+                <button
+                  type="button"
+                  onClick={onOpenQuestionBank}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-[#1D4ED8] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  प्रश्न बदल्नुहोस् / सम्पादन
+                </button>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5 p-1 bg-slate-100 rounded-lg">
+                {(
+                  [
+                    { id: 'set1', label: 'सेट १ (मूल)' },
+                    { id: 'set2', label: 'सेट २ (नयाँ)' },
+                    { id: 'mixed', label: 'मिश्रित ५०' },
+                  ] as Array<{ id: QuestionSetId; label: string }>
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => onSelectSetId(tab.id)}
+                    className={`py-1.5 px-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      selectedSetId === tab.id
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             {ageError && (

@@ -6,6 +6,7 @@ import {
   Clock,
   Pause,
   Play,
+  RefreshCw,
   SkipForward,
   Square,
 } from 'lucide-react';
@@ -22,19 +23,26 @@ import { VisualPuzzleCanvas } from './VisualPuzzleCanvas';
 
 interface QuizEngineProps {
   questions: Question[];
+  reserveQuestions: Question[];
   chronologicalAge: number;
   participantName: string;
-  onComplete: (attempts: QuestionAttempt[]) => void;
+  onComplete: (attempts: QuestionAttempt[], finalQuestions: Question[]) => void;
   onCancel: () => void;
 }
 
 export const QuizEngine: React.FC<QuizEngineProps> = ({
   questions,
+  reserveQuestions,
   chronologicalAge,
   participantName,
   onComplete,
   onCancel,
 }) => {
+  const [sessionQuestions, setSessionQuestions] = useState<Question[]>(() => [...questions]);
+  const [reservePool, setReservePool] = useState<Question[]>(() => [...reserveQuestions]);
+  const [swapCount, setSwapCount] = useState(0);
+  const [swapNotice, setSwapNotice] = useState(false);
+
   const [currentIndex, setCurrentIndex] = useState(0);
   const [selectedOption, setSelectedOption] = useState<number | null>(null);
   const [attempts, setAttempts] = useState<QuestionAttempt[]>([]);
@@ -43,17 +51,20 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
   const [confirmEarlyFinish, setConfirmEarlyFinish] = useState(false);
   const [timeoutNotice, setTimeoutNotice] = useState(false);
 
-  const currentQuestion = questions[currentIndex];
+  const currentQuestion = sessionQuestions[currentIndex];
   const hasCommittedRef = useRef(false);
   const attemptsRef = useRef<QuestionAttempt[]>(attempts);
   attemptsRef.current = attempts;
+  const sessionQuestionsRef = useRef<Question[]>(sessionQuestions);
+  sessionQuestionsRef.current = sessionQuestions;
 
   const commitQuestion = useCallback(
     (mode: 'submit' | 'skip' | 'timeout', chosenIdx: number | null, elapsedSec: number) => {
       if (hasCommittedRef.current) return;
       hasCommittedRef.current = true;
 
-      const q = questions[currentIndex];
+      const activeList = sessionQuestionsRef.current;
+      const q = activeList[currentIndex];
       const clampedElapsed = Number(Math.min(q.timeLimitSec, Math.max(0.2, elapsedSec)).toFixed(1));
       const finalSelection = mode === 'skip' ? null : chosenIdx;
       const attempt: QuestionAttempt = {
@@ -69,19 +80,49 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
       const nextAttempts = [...attemptsRef.current, attempt];
       setAttempts(nextAttempts);
 
-      if (currentIndex + 1 >= questions.length) {
-        onComplete(nextAttempts);
+      if (currentIndex + 1 >= activeList.length) {
+        onComplete(nextAttempts, activeList);
       } else {
         const nextIdx = currentIndex + 1;
         setCurrentIndex(nextIdx);
         setSelectedOption(null);
-        setRemainingMs(questions[nextIdx].timeLimitSec * 1000);
+        setRemainingMs(activeList[nextIdx].timeLimitSec * 1000);
         setTimeoutNotice(false);
+        setSwapNotice(false);
         hasCommittedRef.current = false;
       }
     },
-    [currentIndex, onComplete, questions]
+    [currentIndex, onComplete]
   );
+
+  // Swap the current question in-place with a reserve question (same tier & domain preferred)
+  const handleSwapCurrentQuestion = () => {
+    if (timeoutNotice || isPaused || confirmEarlyFinish || reservePool.length === 0) return;
+
+    const currentQ = sessionQuestions[currentIndex];
+    let pickIdx = reservePool.findIndex(
+      (rq) => rq.tier === currentQ.tier && rq.domain === currentQ.domain
+    );
+    if (pickIdx === -1) {
+      pickIdx = reservePool.findIndex((rq) => rq.tier === currentQ.tier);
+    }
+    if (pickIdx === -1) {
+      pickIdx = 0;
+    }
+
+    const replacement = reservePool[pickIdx];
+    const nextReserve = reservePool.filter((_, i) => i !== pickIdx);
+    const nextSession = [...sessionQuestions];
+    nextSession[currentIndex] = replacement;
+
+    setSessionQuestions(nextSession);
+    setReservePool(nextReserve);
+    setSelectedOption(null);
+    setRemainingMs(replacement.timeLimitSec * 1000);
+    setSwapCount((c) => c + 1);
+    setSwapNotice(true);
+    window.setTimeout(() => setSwapNotice(false), 2200);
+  };
 
   // Per-question high-resolution countdown timer
   useEffect(() => {
@@ -104,7 +145,7 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
     }, 100);
 
     return () => window.clearInterval(interval);
-  }, [currentIndex, isPaused, confirmEarlyFinish]);
+  }, [currentIndex, currentQuestion.id, isPaused, confirmEarlyFinish]);
 
   // Handle timer expiry cleanly
   useEffect(() => {
@@ -141,30 +182,32 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
   ]);
 
   const handleFinishEarly = () => {
-    const remainingAttempts: QuestionAttempt[] = questions.slice(currentIndex).map((q, offset) => {
-      if (offset === 0 && selectedOption !== null) {
-        const elapsed = Number((q.timeLimitSec - remainingMs / 1000).toFixed(1));
+    const remainingAttempts: QuestionAttempt[] = sessionQuestions
+      .slice(currentIndex)
+      .map((q, offset) => {
+        if (offset === 0 && selectedOption !== null) {
+          const elapsed = Number((q.timeLimitSec - remainingMs / 1000).toFixed(1));
+          return {
+            questionId: q.id,
+            selectedIndex: selectedOption,
+            isCorrect: selectedOption === q.correctIndex,
+            timedOut: false,
+            skipped: false,
+            timeTakenSec: Math.max(0.5, elapsed),
+            timeLimitSec: q.timeLimitSec,
+          };
+        }
         return {
           questionId: q.id,
-          selectedIndex: selectedOption,
-          isCorrect: selectedOption === q.correctIndex,
+          selectedIndex: null,
+          isCorrect: false,
           timedOut: false,
-          skipped: false,
-          timeTakenSec: Math.max(0.5, elapsed),
+          skipped: true,
+          timeTakenSec: 0,
           timeLimitSec: q.timeLimitSec,
         };
-      }
-      return {
-        questionId: q.id,
-        selectedIndex: null,
-        isCorrect: false,
-        timedOut: false,
-        skipped: true,
-        timeTakenSec: 0,
-        timeLimitSec: q.timeLimitSec,
-      };
-    });
-    onComplete([...attempts, ...remainingAttempts]);
+      });
+    onComplete([...attempts, ...remainingAttempts], sessionQuestions);
   };
 
   const remainingSec = Math.ceil(remainingMs / 1000);
@@ -178,7 +221,9 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
 
   const tierMeta = TIER_CONFIG[currentQuestion.tier];
   const domainMeta = DOMAIN_LABELS[currentQuestion.domain];
-  const totalElapsedSec = attempts.reduce((s, a) => s + a.timeTakenSec, 0) + (currentQuestion.timeLimitSec - remainingMs / 1000);
+  const totalElapsedSec =
+    attempts.reduce((s, a) => s + a.timeTakenSec, 0) +
+    (currentQuestion.timeLimitSec - remainingMs / 1000);
 
   return (
     <section className="mx-auto max-w-[1200px] px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
@@ -187,7 +232,7 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 mb-2">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-medium text-slate-900">
-              प्रश्न {toNepaliNumber(currentIndex + 1)} / {toNepaliNumber(questions.length)}
+              प्रश्न {toNepaliNumber(currentIndex + 1)} / {toNepaliNumber(sessionQuestions.length)}
             </span>
             <span aria-hidden="true">·</span>
             <span>{tierMeta.label}</span>
@@ -195,18 +240,18 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
             <span>{domainMeta.title}</span>
           </div>
           <div className="font-mono tabular-nums text-slate-600">
-            पूरा प्रगति: {toNepaliNumber(Math.round((currentIndex / questions.length) * 100))}%
+            पूरा प्रगति: {toNepaliNumber(Math.round((currentIndex / sessionQuestions.length) * 100))}%
           </div>
         </div>
         <div className="h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
           <div
             className="h-full bg-[#1D4ED8] transition-transform duration-300 origin-left"
-            style={{ transform: `scaleX(${(currentIndex + 1) / questions.length})` }}
+            style={{ transform: `scaleX(${(currentIndex + 1) / sessionQuestions.length})` }}
           />
         </div>
       </div>
 
-      {/* Two-Zone Sandbox Layout: Left Exam Stage (8 cols) + Right Timer & Matrix Deck (4 cols) */}
+      {/* Two-Zone Sandbox Layout */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left Zone: Question Canvas & Multiple-Choice Options */}
         <div className="lg:col-span-8 rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 relative">
@@ -214,7 +259,9 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
           {isPaused && (
             <div className="absolute inset-0 z-20 rounded-2xl bg-white/95 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center">
               <Pause className="w-8 h-8 text-slate-700 mb-3" />
-              <h2 className="text-xl font-semibold text-slate-900 mb-2">परीक्षण अस्थायी रूपमा रोकिएको छ</h2>
+              <h2 className="text-xl font-semibold text-slate-900 mb-2">
+                परीक्षण अस्थायी रूपमा रोकिएको छ
+              </h2>
               <p className="text-sm text-slate-600 max-w-md mb-6">
                 टाइमर निष्पक्ष राख्न प्रश्न लुकाइएको छ। तयार भएपछि सुचारु गर्नुहोस्।
               </p>
@@ -233,10 +280,13 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
           {confirmEarlyFinish && (
             <div className="absolute inset-0 z-20 rounded-2xl bg-white/95 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center">
               <AlertTriangle className="w-8 h-8 text-amber-600 mb-3" />
-              <h2 className="text-xl font-semibold text-slate-900 mb-2">परीक्षण अहिले नै समाप्त गर्ने?</h2>
+              <h2 className="text-xl font-semibold text-slate-900 mb-2">
+                परीक्षण अहिले नै समाप्त गर्ने?
+              </h2>
               <p className="text-sm text-slate-600 max-w-md mb-6">
                 तपाईंले अहिलेसम्म {toNepaliNumber(attempts.length)} प्रश्न पूरा गर्नुभएको छ। बाँकी{' '}
-                {toNepaliNumber(questions.length - attempts.length)} प्रश्न छोडिनेछन् र हालसम्मको सही उत्तरबाट मानसिक उमेर तथा IQ गणना गरिनेछ।
+                {toNepaliNumber(sessionQuestions.length - attempts.length)} प्रश्न छोडिनेछन् र हालसम्मको
+                सही उत्तरबाट मानसिक उमेर तथा IQ गणना गरिनेछ।
               </p>
               <div className="flex flex-wrap items-center justify-center gap-3">
                 <button
@@ -257,11 +307,11 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
             </div>
           )}
 
-          {/* Question Metadata Header (Zero-Pill) */}
+          {/* Question Metadata Header */}
           <div className="flex flex-wrap items-center justify-between gap-2 pb-4 mb-5 border-b border-slate-100 text-xs text-slate-500">
             <div className="flex items-center gap-2">
               <span className="font-mono tabular-nums font-medium text-slate-700">
-                क्र.सं. {toNepaliNumber(currentQuestion.id)}
+                प्रश्न नं. {toNepaliNumber(currentIndex + 1)} (ID #{toNepaliNumber(currentQuestion.id)})
               </span>
               <span aria-hidden="true">·</span>
               <span>{domainMeta.title}</span>
@@ -272,6 +322,16 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
               समय सीमा: {toNepaliNumber(currentQuestion.timeLimitSec)} से.
             </span>
           </div>
+
+          {swapNotice && (
+            <div
+              role="status"
+              className="mb-4 flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 py-2 text-xs font-medium text-[#1D4ED8]"
+            >
+              <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+              <span>नयाँ प्रश्न ल्याइयो र टाइमर पुनः सुरु गरियो।</span>
+            </div>
+          )}
 
           {/* Question Prompt */}
           <h1 className="text-lg sm:text-[21px] font-semibold leading-relaxed text-slate-900 mb-4">
@@ -330,23 +390,44 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
             })}
           </div>
 
-          {/* Action Footer */}
+          {/* Action Footer with Change Question + Skip + Next */}
           <div className="mt-7 pt-5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
-            <button
-              type="button"
-              disabled={timeoutNotice}
-              onClick={() => {
-                const elapsed = currentQuestion.timeLimitSec - remainingMs / 1000;
-                commitQuestion('skip', null, elapsed);
-              }}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-200 bg-white text-sm font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <SkipForward className="w-4 h-4" />
-              प्रश्न छोड्नुहोस्
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={timeoutNotice || reservePool.length === 0}
+                onClick={handleSwapCurrentQuestion}
+                title={
+                  reservePool.length > 0
+                    ? `अर्को समान स्तरको प्रश्न ल्याउनुहोस् (बाँकी: ${toNepaliNumber(reservePool.length)})`
+                    : 'सबै वैकल्पिक प्रश्न प्रयोग भइसके'
+                }
+                className={`inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg border text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  reservePool.length > 0 && !timeoutNotice
+                    ? 'border-slate-200 bg-white text-slate-700 hover:text-[#1D4ED8] hover:border-blue-200 hover:bg-blue-50/50 cursor-pointer'
+                    : 'border-slate-200 bg-slate-50 text-slate-400 cursor-not-allowed'
+                }`}
+              >
+                <RefreshCw className="w-4 h-4" />
+                प्रश्न बदल्नुहोस्
+              </button>
+
+              <button
+                type="button"
+                disabled={timeoutNotice}
+                onClick={() => {
+                  const elapsed = currentQuestion.timeLimitSec - remainingMs / 1000;
+                  commitQuestion('skip', null, elapsed);
+                }}
+                className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg border border-slate-200 bg-white text-sm font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <SkipForward className="w-4 h-4" />
+                छोड्नुहोस्
+              </button>
+            </div>
 
             <div className="flex items-center gap-3">
-              <span className="hidden sm:inline text-xs text-slate-400">
+              <span className="hidden xl:inline text-xs text-slate-400">
                 किबोर्ड: १–४ चयन · Enter अर्को
               </span>
               <button
@@ -363,7 +444,9 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
                 }`}
               >
                 <span>
-                  {currentIndex + 1 === questions.length ? 'परीक्षण बुझाउनुहोस्' : 'अर्को प्रश्न'}
+                  {currentIndex + 1 === sessionQuestions.length
+                    ? 'परीक्षण बुझाउनुहोस्'
+                    : 'अर्को प्रश्न'}
                 </span>
                 <ArrowRight className="w-4 h-4" />
               </button>
@@ -437,7 +520,7 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
                 </div>
               </div>
 
-              <div className="flex-1 space-y-2.5 text-xs text-slate-600">
+              <div className="flex-1 space-y-2 text-xs text-slate-600">
                 <div className="flex justify-between py-1 border-b border-slate-100">
                   <span>परीक्षार्थी</span>
                   <span className="font-medium text-slate-900 truncate max-w-[120px]">
@@ -450,8 +533,14 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
                     {toNepaliNumber(chronologicalAge)} वर्ष
                   </span>
                 </div>
+                <div className="flex justify-between py-1 border-b border-slate-100">
+                  <span>बदलिएका प्रश्न</span>
+                  <span className="font-mono tabular-nums font-medium text-slate-900">
+                    {toNepaliNumber(swapCount)} · बाँकी {toNepaliNumber(reservePool.length)}
+                  </span>
+                </div>
                 <div className="flex justify-between py-1">
-                  <span>बितेको कुल समय</span>
+                  <span>बितेको समय</span>
                   <span className="font-mono tabular-nums font-medium text-slate-900">
                     {formatDurationNepali(totalElapsedSec)}
                   </span>
@@ -484,12 +573,12 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
             <div className="flex items-center justify-between text-xs text-slate-500 mb-3">
               <span className="font-medium text-slate-800">५० प्रश्नको स्थिति</span>
               <span className="font-mono tabular-nums">
-                {toNepaliNumber(attempts.length)} / {toNepaliNumber(questions.length)} पूरा
+                {toNepaliNumber(attempts.length)} / {toNepaliNumber(sessionQuestions.length)} पूरा
               </span>
             </div>
 
             <div className="grid grid-cols-10 gap-1.5">
-              {questions.map((q, idx) => {
+              {sessionQuestions.map((q, idx) => {
                 const attempt = attempts[idx];
                 const isCurrent = idx === currentIndex;
                 let cellStyle = 'bg-slate-50 text-slate-400 border-slate-200';
@@ -506,11 +595,11 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
                 }
                 return (
                   <div
-                    key={q.id}
-                    title={`प्रश्न ${toNepaliNumber(q.id)}`}
+                    key={`${q.id}-${idx}`}
+                    title={`प्रश्न ${toNepaliNumber(idx + 1)}`}
                     className={`h-7 rounded-md border text-[11px] font-mono tabular-nums flex items-center justify-center ${cellStyle}`}
                   >
-                    {toNepaliNumber(q.id)}
+                    {toNepaliNumber(idx + 1)}
                   </div>
                 );
               })}
